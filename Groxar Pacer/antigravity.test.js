@@ -68,3 +68,40 @@ test("registered accounts survive switching, restart, offline use and removal", 
   handle = createTracker(root, scan);
   assert.deepEqual((await request()).accounts.map(x => x.name), [b.name]);
 });
+
+test("standalone daemon must match the running process and listener", t => {
+  const { endpoints } = require("./antigravity");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "pacer-hub-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const server = { pid: 42, ports: [12345] };
+  const write = (pid,httpPort) => fs.writeFileSync(path.join(dir,"hub_12345.json"),
+    JSON.stringify({pid,httpPort,httpsPort:0,csrfToken:"fixture"}));
+  write(40,12345);
+  assert.deepEqual(endpoints(server,dir),[]);
+  write(42,12346);
+  assert.deepEqual(endpoints(server,dir),[]);
+  write(42,12345);
+  assert.deepEqual(endpoints(server,dir),[{port:12345,token:"fixture",secure:false}]);
+});
+
+test("one weekly desktop bucket supersedes eight stale variants, including at zero", async () => {
+  const user = status("test@example.org");
+  const models = user.userStatus.cascadeModelConfigData.clientModelConfigs;
+  models.length = 0;
+  for (const family of ["Helium","Hydrogen"]) for (const level of ["High","Low","Medium","XHigh"])
+    models.push({label:"Gemini "+family+" ("+level+")",quotaInfo:{remainingFraction:1}});
+  for (const left of [.6132712, 0, 1]) {
+    const bucket = { bucketId:"gemini-weekly",window:"weekly",remainingFraction:left,resetTime:"2030-01-01T00:00:00Z" };
+    const result = await readAccount(async method => method === "GetUserStatus" ? user :
+      { response:{ groups:[{ displayName:"Gemini Models",buckets:[bucket] }] } });
+    assert.equal(result.windows.length,1);
+    assert.equal(result.windows[0].label,"Gemini Models · Weekly");
+    assert.equal(Math.round(100-result.windows[0].used),Math.round(100*left));
+  }
+  const fallback = () => readAccount(async method => method === "GetUserStatus" ? user : null);
+  assert.equal((await fallback()).windows.length,1);
+  models.push({label:"Claude",quotaInfo:{remainingFraction:1}});
+  assert.equal((await fallback()).windows.length,2);
+  models[0].quotaInfo.remainingFraction = .5;
+  assert.equal((await fallback()).windows.length,3);
+});

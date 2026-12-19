@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const https = require("node:https");
+const http = require("node:http");
 const run = require("node:util").promisify(require("node:child_process").execFile);
 
 // Ask Windows only for Antigravity language servers in this user's session.
@@ -16,10 +17,10 @@ async function desktopServers() {
     "foreach($s in $servers){",
     " if($s.ExecutablePath -notmatch 'antigravity' -and $s.CommandLine -notmatch '--app_data_dir[ =]+antigravity'){continue}",
     " if((Invoke-CimMethod -InputObject $s -MethodName GetOwnerSid).Sid -ne $sid){continue}",
-    " if($s.CommandLine -notmatch '--csrf_token[ =]+\"?([a-zA-Z0-9._-]+)'){continue}",
-    " $token=$Matches[1]",
+    " $token=$null",
+    " if($s.CommandLine -match '--csrf_token[ =]+\"?([a-zA-Z0-9._-]+)'){$token=$Matches[1]}",
     " $ports=@(Get-NetTCPConnection -State Listen -OwningProcess $s.ProcessId -ErrorAction SilentlyContinue | Where-Object {$_.LocalAddress -in '127.0.0.1','0.0.0.0','::'} | Select-Object -ExpandProperty LocalPort -Unique)",
-    " if($ports.Count){[pscustomobject]@{token=$token;ports=$ports} | ConvertTo-Json -Compress}",
+    " if($ports.Count){[pscustomobject]@{pid=$s.ProcessId;token=$token;ports=$ports} | ConvertTo-Json -Compress}",
     "}"
   ].join("\n");
   const { stdout } = await run(path.join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
@@ -27,10 +28,24 @@ async function desktopServers() {
   return stdout.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
 }
 
-function requestLocal(port, token, method) {
+// Standalone desktop publishes connection details per instance. Old files can
+// survive restarts, so only use the current process's own listening port.
+function endpoints({ pid, ports, token }, dir = path.join(os.homedir(), ".gemini", "antigravity", "daemon")) {
+  for (const port of ports) {
+    try {
+      const hub = JSON.parse(fs.readFileSync(path.join(dir, "hub_" + port + ".json"), "utf8"));
+      if (hub.pid !== pid || !hub.csrfToken) continue;
+      if (hub.httpsPort === port || hub.httpPort === port)
+        return [{ port, token: hub.csrfToken, secure: hub.httpsPort === port }];
+    } catch { /* Older builds use the launch flag. */ }
+  }
+  return token ? ports.map(port => ({ port, token, secure: true })) : [];
+}
+
+function requestLocal({port, token, secure}, method) {
   return new Promise((resolve, reject) => {
     // The app uses a self-signed certificate. Scope this to its own loopback listener.
-    const req = https.request({
+    const req = (secure ? https : http).request({
       hostname: "127.0.0.1", port, method: "POST", rejectUnauthorized: false, agent: false,
       path: "/exa.language_server_pb.LanguageServerService/" + method,
       headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1",
@@ -54,6 +69,23 @@ function requestLocal(port, token, method) {
   });
 }
 
+// Older responses and saved snapshots repeat a shared quota for each model
+// and reasoning level. Merge matching readings only within a model family.
+function groupModels(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const family = /^Gemini\b/i.test(row.label) ? "Gemini Models" :
+      /^(Claude|GPT)\b/i.test(row.label) ? "Claude and GPT models" : row.label;
+    const key = JSON.stringify([family, row.used, row.resetsAt]);
+    if (!groups.has(key)) groups.set(key, { ...row, names: new Set(), family });
+    groups.get(key).names.add(row.label?.replace(/ \((XHigh|High|Medium|Low)\)$/i, ""));
+  }
+  const values = [...groups.values()];
+  return values.map(({names, family, ...w}) => ({
+    ...w, label: values.some(v => v.family === family && v.names !== names) ? [...names].join(", ") : family
+  }));
+}
+
 function quotaWindows(summary, status) {
   const windows = [];
   function add(label, left, time, minutes, description) {
@@ -65,20 +97,19 @@ function quotaWindows(summary, status) {
   for (const group of summary?.response?.groups || summary?.groups || []) {
     for (const b of group.buckets || []) {
       if (b.enabled === false) continue;
-      const key = [b.bucketId, b.displayName].join(" ");
+      const key = [b.bucketId, b.displayName, b.window].join(" ");
       const minutes = /weekly|7.day/i.test(key) ? 10080 : /5[ -]?h|session/i.test(key) ? 300 : null;
       const name = group.displayName || b.bucketId?.replace(/-(weekly|5h)$/i, "");
       const cadence = minutes === 300 ? "5-hour" : minutes ? "Weekly" : b.displayName;
-      add([name, cadence].filter(Boolean).join(" · "), b.remaining?.remainingFraction,
+      add([name, cadence].filter(Boolean).join(" · "), b.remainingFraction ?? b.remaining?.remainingFraction,
         b.resetTime || b.remaining?.resetTime || b.resetsAt, minutes, b.description);
     }
   }
-  if (!windows.length) {
-    for (const m of status.cascadeModelConfigData?.clientModelConfigs || []) {
-      add(m.label || m.displayName || "Model", m.quotaInfo?.remainingFraction, m.quotaInfo?.resetTime, null);
-    }
+  if (windows.length) return windows;
+  for (const m of status.cascadeModelConfigData?.clientModelConfigs || []) {
+    add(m.label || m.displayName || "Model", m.quotaInfo?.remainingFraction, m.quotaInfo?.resetTime, null);
   }
-  return windows;
+  return groupModels(windows);
 }
 
 async function readAccount(call) {
@@ -97,8 +128,8 @@ async function readAccount(call) {
 
 async function scanDesktop() {
   const servers = await desktopServers();
-  const results = await Promise.allSettled(servers.flatMap(({ ports, token }) =>
-    ports.map(port => readAccount(method => requestLocal(port, token, method)))));
+  const results = await Promise.allSettled(servers.flatMap(server =>
+    endpoints(server).map(endpoint => readAccount(method => requestLocal(endpoint, method)))));
   const found = new Map();
   for (const { value } of results) {
     if (!value) continue;
@@ -113,6 +144,9 @@ function createTracker(root = path.join(os.homedir(), ".groxar-pacer"), scan = s
   let saved = [], detected = [], pending, next = 0, error = "";
   try { saved = JSON.parse(fs.readFileSync(file, "utf8")); }
   catch (e) { if (e.code !== "ENOENT") error = "Could not read saved accounts."; }
+  for (const a of saved) {
+    if (a.windows.every(w => !w.minutes && !w.label?.includes(" · "))) a.windows = groupModels(a.windows);
+  }
   const unreadable = !!error;
   function save(list) {
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -179,4 +213,4 @@ function createTracker(root = path.join(os.homedir(), ".groxar-pacer"), scan = s
   };
 }
 
-module.exports = { createTracker, readAccount, scanDesktop };
+module.exports = { createTracker, readAccount, scanDesktop, endpoints };
