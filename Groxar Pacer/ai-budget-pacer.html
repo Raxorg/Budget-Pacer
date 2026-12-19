@@ -13,7 +13,8 @@ html{scroll-padding-top:env(safe-area-inset-top,0px);min-height:100%;background:
 body{margin:0;color:var(--txt);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:760px;margin:0 auto;padding:28px 16px 48px}
 .grid{display:grid;gap:16px;grid-template-columns:1fr 1fr}
-@media(max-width:640px){.grid{grid-template-columns:1fr}}
+@media(max-width:735px){.grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:385px){.row{flex-wrap:wrap}.lab{flex-wrap:wrap}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:12px 18px;--c:var(--blue);transition:border-color .2s}
 .card.under{--c:var(--green)}.card.over{--c:var(--orange)}.card.even{--c:var(--blue)}
 .card{border-color:color-mix(in srgb,var(--c) 35%,transparent)}
@@ -43,13 +44,43 @@ main{max-width:760px;margin:0 auto;padding:28px 16px 48px}
 .sec{grid-column:1/-1;margin:8px 0 -4px;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
 #err{color:var(--mute);border:1px dashed var(--line);border-radius:16px;padding:18px;font-size:14px}
 code{background:#0d1016;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:12px}
+#ag{margin-top:26px;border-top:1px solid var(--line);padding-top:16px}
+#ag .head{flex-wrap:wrap}
+#ag .sec,#ag strong{margin:0 auto 0 0;overflow-wrap:anywhere}
+#ag article{margin-top:22px}
+
+#ag p{color:var(--mute);font-size:13px;margin:6px 0 12px}
+#ag #agError{color:var(--red)}
+button{font:inherit;font-size:14px;color:inherit;background:var(--card);border:1px solid #384259;padding:7px 12px;border-radius:10px}
+button{cursor:pointer}
+button:hover{border-color:var(--blue)}
+button:disabled{opacity:.5;cursor:wait}
+button.primary{background:#254d9c;border-color:#4073d2}
+#available .head{margin-bottom:12px}
+#ag .card{min-width:0;overflow-wrap:anywhere}
+#ag .big{font-size:34px}
+#ag .head .pill{flex:none}
+dialog{background:var(--card);color:inherit;border:1px solid var(--line);border-radius:16px;max-width:min(420px,90vw);overflow-wrap:anywhere}
+dialog::backdrop{background:#000a}
 </style>
 </head>
 <body>
 <main>
-<div id="err">Waiting for API connection… Run <code>node pacer-server.js</code> and open <code>http://localhost:8787</code>.</div>
+<div id="err">Looking for Codex and Claude usage…</div>
 <div class="gold" id="rs" hidden></div>
 <div class="grid" id="grid"></div>
+<section id="ag">
+ <div class="head"><h2 class="sec">Antigravity</h2><button id="agCheck">Check again</button></div>
+ <p id="agHint">Looking for accounts in the Windows desktop app…</p>
+ <div id="available"></div>
+ <p id="agError" role="alert"></p>
+ <div id="accounts"></div>
+ <dialog id="removeDialog"><form method="dialog">
+  <strong id="removeTitle"></strong>
+  <p>Pacer will forget this account and its saved usage. You’ll stay signed in to Antigravity.</p>
+  <div class="head"><button value="cancel" autofocus>Cancel</button><button value="remove">Unregister</button></div>
+ </form></dialog>
+</section>
 </main>
 
 <script>
@@ -66,20 +97,23 @@ return [d&&d+"d",(h||d)&&h+"h",m+"m"].filter(Boolean).join(" ")}
 
 for(const [title,keys] of [["GPT · Codex",["h5","wk"]],["Claude",["c5","cw"]]]){
  $("grid").insertAdjacentHTML("beforeend",`<div class="sec" id="h_${keys[0]}">${title}</div>`);
- for(const k of keys)$("grid").insertAdjacentHTML("beforeend",`
+ for(const k of keys)addCard($("grid"),k,NAMES[k]);
+}
+function addCard(grid,k,label){
+ grid.insertAdjacentHTML("beforeend",`
  <div class="card even" id="c_${k}">
   <div class="row">
-   <div class="lbl"><div class="head"><b>${NAMES[k]}</b><span class="pill" id="p_${k}">Stale</span></div><div class="verdict" id="v_${k}"></div></div>
+   <div class="lbl"><div class="head"><b id="label_${k}"></b><span class="pill" id="p_${k}">Stale</span></div><div class="verdict" id="v_${k}"></div></div>
    <div class="big" id="b_${k}"></div>
   </div>
   <div class="meter"><div class="lab"><span>Quota left</span><b id="ql_${k}"></b></div><div class="bar"><div class="fill q" id="qf_${k}"></div></div></div>
   <div class="meter"><div class="lab"><span>Time left</span><b id="tl_${k}"></b></div><div class="bar"><div class="fill t" id="tf_${k}"></div></div></div>
   <div class="stats" id="s_${k}"></div>
  </div>`);
+ $("label_"+k).textContent=label;
 }
 
-function calc(k){
- const d=D[k];
+function calc(k,d=D[k],W=WIN[k]){
  if(!d){
   $("c_"+k).className="card even";
   $("v_"+k).textContent="No data";$("b_"+k).textContent="—";
@@ -87,8 +121,18 @@ function calc(k){
   $("qf_"+k).style.width="0%";$("tf_"+k).style.width="0%";
   $("s_"+k).innerHTML="";return;
  }
- const W=WIN[k],rem=d.resetsAt!=null?d.resetsAt-Date.now()/1000:null;
+ const rem=d.resetsAt!=null?d.resetsAt-Date.now()/1000:null;
  const expired=rem==null||rem<=0;
+ if(d.ag && (expired || !W || !d.live)){
+  const left=100-d.used;
+  $("v_"+k).textContent="Quota left";
+  $("b_"+k).textContent=$("ql_"+k).textContent=r1(left)+"%";
+  $("qf_"+k).style.width=left+"%";
+  $("tf_"+k).closest(".meter").hidden=true;
+  $("s_"+k).textContent=rem==null?(d.description || "No active reset reported"):expired?"Reset passed · awaiting update":"Resets in "+dur(rem/60);
+  if(rem!=null && expired)pill(k,false);
+  return;
+ }
  const left=expired?100:Math.min(100,Math.max(0,100-d.used));
  const remain=expired?W:Math.min(W,rem/60);               // minutes
  const timeLeft=remain/W*100;
@@ -135,15 +179,81 @@ async function sync(){
   pull("/api/limits",[["primary","h5"],["secondary","wk"]]),
   pull("/api/claude",[["primary","c5"],["secondary","cw"]])
  ]);
- if(Object.keys(D).length)$("err").hidden=true;   // hide as soon as at least one provider is connected
+ $("err").hidden=true;
  if(g){
   const n=g.resets_available;
   $("rs").hidden=!(n>0);
   if(n>0)$("rs").textContent="GPT: "+n+(n===1?" reset":" resets")+" available";
  }
- vis();ALL.forEach(calc);
+ vis();ALL.forEach(k=>calc(k));
 }
-vis();ALL.forEach(calc);
+let agTimer,requestId,removingName;
+requestId=0;
+$("agCheck").onclick=()=>loadAccounts({action:"refresh"});
+$("removeDialog").onclose=()=>{
+ if($("removeDialog").returnValue==="remove")loadAccounts({action:"remove",name:removingName});
+};
+function showAccounts({accounts,available,error}){
+ $("agError").textContent=error;
+ $("agHint").textContent=available.length || accounts.length
+  ? "To add another account, switch accounts in Antigravity and click Check again."
+  : "Open Antigravity on Windows, sign in and click Check again.";
+ $("available").replaceChildren();
+ for(const name of available){
+  const row=document.createElement("div");
+  row.className="head";
+  row.innerHTML='<strong></strong><button class="primary">Add account</button>';
+  row.querySelector("strong").textContent=name;
+  row.querySelector("button").onclick=()=>loadAccounts({action:"add",name});
+  $("available").append(row);
+ }
+ const root=$("accounts");
+ root.replaceChildren();
+ for(const [index,a] of accounts.entries()){
+  const article=document.createElement("article");
+  article.innerHTML='<div class="head"><strong></strong><button class="remove">Unregister</button></div><p></p><div class="grid"></div>';
+  root.append(article);
+  article.querySelector("strong").textContent=a.name;
+  article.querySelector(".remove").onclick=()=>{
+   removingName=a.name;
+   $("removeTitle").textContent="Unregister "+a.name+"?";
+   $("removeDialog").returnValue="cancel";
+   $("removeDialog").showModal();
+  };
+  article.querySelector("p").textContent=[a.message,a.updated && "Updated "+new Date(a.updated).toLocaleString()].filter(Boolean).join(" · ");
+  a.windows.forEach((w,i)=>{
+   const k="ag_"+index+"_"+i;
+   addCard(article.querySelector(".grid"),k,w.label);
+   pill(k,a.live);
+   calc(k,{...w,ag:true,live:a.live},w.minutes);
+  });
+ }
+}
+async function loadAccounts(change){
+ clearTimeout(agTimer);
+ const seq=++requestId;
+ $("agCheck").disabled=true;
+ $("agCheck").textContent="Checking…";
+ try{
+  const r=await fetch("/api/antigravity",{method:change?"POST":"GET",headers:{"X-Pacer":"1","Content-Type":"application/json"},body:JSON.stringify(change),cache:"no-store"});
+  const list=await r.json();
+  if(seq!==requestId)return;
+  if(!r.ok)throw Error(list.error);
+  showAccounts(list);
+ }catch(e){
+  if(seq!==requestId)return;
+  $("agError").textContent=e instanceof TypeError || e instanceof SyntaxError?"Cannot reach the Antigravity tracker. Start or restart Pacer.":e.message;
+  for(const p of $("accounts").querySelectorAll(".pill")){p.className="pill";p.textContent="Stale"}
+ }finally{
+  if(seq===requestId){
+   $("agCheck").disabled=false;
+   $("agCheck").textContent="Check again";
+   agTimer=setTimeout(loadAccounts,30000);
+  }
+ }
+}
+loadAccounts();
+vis();ALL.forEach(k=>calc(k));
 sync();setInterval(sync,30000);
 </script>
 </body>

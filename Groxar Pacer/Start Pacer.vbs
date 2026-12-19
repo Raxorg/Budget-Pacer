@@ -2,15 +2,17 @@
 ' The server shuts itself down shortly after the browser tab is closed.
 Const PORT = 8787
 
-Dim fso, sh, dir, http, i, ready
+Dim fso, sh, dir, http, i, ready, runtime
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh = CreateObject("WScript.Shell")
 dir = fso.GetParentFolderName(WScript.ScriptFullName)
 sh.CurrentDirectory = dir
+runtime = "node"
+If fso.FileExists(dir & "\node.exe") Then runtime = """" & dir & "\node.exe"""
 
 ' Start node hidden (window style 0). If a server is already running, the new one just exits (port in use).
 On Error Resume Next
-sh.Run "node """ & dir & "\pacer-server.js""", 0, False
+sh.Run runtime & " """ & dir & "\pacer-server.js""", 0, False
 If Err.Number <> 0 Then
   MsgBox "Could not start Node.js. Is it installed and on your PATH?", 16, "Budget Pacer"
   WScript.Quit 1
@@ -37,5 +39,5 @@ Next
 If ready Then
   sh.Run "http://localhost:" & PORT, 1, False
 Else
-  MsgBox "The Pacer server did not start. Try running 'node pacer-server.js' in a terminal to see the error.", 48, "Budget Pacer"
+  MsgBox "Pacer could not start. Extract the entire ZIP to a folder and try again.", 48, "Budget Pacer"
 End If

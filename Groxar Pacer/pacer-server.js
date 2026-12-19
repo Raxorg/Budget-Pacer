@@ -8,6 +8,7 @@ const PORT = +process.env.PORT || 8787;
 const HOME = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
 const CHOME = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
 const DIR = path.join(HOME, "sessions");
+const antigravity = require("./antigravity").createTracker();
 
 function rollouts(dir, out = []) {
   let ents;
@@ -118,6 +119,7 @@ setInterval(() => {
 
 http.createServer(async (req, res) => {
   seen = Date.now();
+  if (req.url === "/api/antigravity") return antigravity(req, res);
   if (req.url.split("?")[0] === "/icon.png") {
     return fs.readFile(ICON, (e, b) => {
       if (e) { res.writeHead(404); return res.end(); }
